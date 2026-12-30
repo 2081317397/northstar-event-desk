@@ -152,7 +152,8 @@ def favourite_candidates(race_end: datetime) -> list[dict]:
 
 
 def book_mid(token: str) -> tuple[float, float] | None:
-    books = http_json("https://clob.polymarket.com/books", [{"token_id": token}])
+    books = http_json("https://clob.polymarket.com/books", None,
+                      [{"token_id": token}])
     for doc in books or []:
         bids = [float(x["price"]) for x in doc.get("bids") or []]
         asks = [float(x["price"]) for x in doc.get("asks") or []]
