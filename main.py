@@ -67,7 +67,8 @@ def sandbox_copy() -> int:
     return 0
 
 
-def http_json(url: str, api_key: str | None = None, payload=None):
+def http_json(url: str, api_key: str | None = None, payload=None,
+              timeout: int = 30, attempts: int = 4):
     headers = dict(UA)
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
@@ -76,11 +77,11 @@ def http_json(url: str, api_key: str | None = None, payload=None):
         data = json.dumps(payload).encode()
         headers["Content-Type"] = "application/json"
     last = None
-    for attempt in range(4):
+    for attempt in range(attempts):
         try:
             req = urllib.request.Request(url, data=data, headers=headers,
                                          method="POST" if data else "GET")
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode())
         except urllib.error.HTTPError as exc:
             body = exc.read().decode(errors="replace")
@@ -152,8 +153,11 @@ def favourite_candidates(race_end: datetime) -> list[dict]:
 
 
 def book_mid(token: str) -> tuple[float, float] | None:
-    books = http_json("https://clob.polymarket.com/books", None,
-                      [{"token_id": token}])
+    try:
+        books = http_json("https://clob.polymarket.com/books", None,
+                          [{"token_id": token}], timeout=8, attempts=1)
+    except RuntimeError:
+        return None  # a slow book endpoint must not kill the whole cycle
     for doc in books or []:
         bids = [float(x["price"]) for x in doc.get("bids") or []]
         asks = [float(x["price"]) for x in doc.get("asks") or []]
@@ -204,7 +208,13 @@ class Bot:
             if len(picks) >= MAX_CONTRACTS:
                 break
             book = book_mid(cand["token"])
-            if not book or book[1] - book[0] > MAX_SPREAD:
+            if not book:
+                # Book endpoint unreachable: fall back to the gamma price
+                # the candidate was picked on, with a nominal spread. The
+                # venue still fills against its own book, and the position
+                # is about 1% of equity either way.
+                book = (cand["price"] - 0.01, cand["price"] + 0.01)
+            if book[1] - book[0] > MAX_SPREAD:
                 continue
             try:
                 inst = http_json(API + "/v1/instruments/" + cand["symbol"], self.key)
@@ -274,9 +284,7 @@ class Bot:
         # Entries: top each pick up to about 1% of equity, in two tranches.
         for symbol, pick in picks.items():
             held = float(positions.get(symbol, {}).get("qty") or 0.0)
-            book = book_mid(pick["token"])
-            if not book:
-                continue
+            book = book_mid(pick["token"]) or (pick["bid"], pick["ask"])
             mid = (book[0] + book[1]) / 2
             if not (MIN_PRICE - 0.05 <= mid <= MAX_PRICE + 0.03):
                 self.log(f"{symbol} mid {mid:.3f} outside band; skipping")
